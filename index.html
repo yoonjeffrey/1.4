@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="LIBRO - PWA de Revisión por Pares Académica">
+    <meta name="theme-color" content="#0f3460">
+    <title>LIBRO - Revisión por Pares</title>
+    <link rel="manifest" href="manifest.json">
+    <link rel="stylesheet" href="styles.css">
+    <link rel="icon"
+        href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📚</text></svg>">
+</head>
+
+<body>
+    <div id="app">
+        <!-- ROLE SELECTOR SCREEN -->
+        <section id="role-screen" class="screen active">
+            <div class="role-container">
+                <div class="logo">📚</div>
+                <h1>LIBRO</h1>
+                <p class="subtitle">Plataforma de Revisión por Pares Académica</p>
+                <p class="instruction">Selecciona tu rol para continuar:</p>
+                <div class="role-buttons">
+                    <button class="role-btn role-editor" data-role="editor">
+                        <span class="role-icon">📋</span>
+                        <span class="role-name">Editor</span>
+                        <span class="role-desc">Coordinar artículos y revisiones</span>
+                    </button>
+                    <button class="role-btn role-reviewer" data-role="reviewer">
+                        <span class="role-icon">🔍</span>
+                        <span class="role-name">Revisor</span>
+                        <span class="role-desc">Evaluar artículos asignados</span>
+                    </button>
+                    <button class="role-btn role-author" data-role="author">
+                        <span class="role-icon">✍️</span>
+                        <span class="role-name">Autor</span>
+                        <span class="role-desc">Enviar y dar seguimiento a artículos</span>
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- DASHBOARD SCREEN -->
+        <section id="dashboard-screen" class="screen">
+            <header class="top-bar">
+                <div class="top-bar-left">
+                    <span class="top-logo">📚</span>
+                    <h2>LIBRO</h2>
+                </div>
+                <div class="top-bar-right">
+                    <span id="role-badge" class="badge"></span>
+                    <span id="connection-status" class="conn-badge online">● En línea</span>
+                    <button id="change-role-btn" class="btn-ghost">Cambiar rol</button>
+                </div>
+            </header>
+
+            <!-- STATS CARDS -->
+            <div class="dashboard-content">
+                <div id="stats-row" class="stats-row"></div>
+
+                <!-- ARTICLES TABLE -->
+                <div class="section-card">
+                    <h3 id="table-title">Artículos</h3>
+                    <div class="table-wrapper">
+                        <table id="articles-table">
+                            <thead>
+                                <tr id="table-header"></tr>
+                            </thead>
+                            <tbody id="table-body"></tbody>
+                        </table>
+                    </div>
+                    <p id="empty-msg" class="empty-msg" style="display:none;">No hay artículos registrados.</p>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+
+</html>
