@@ -265,7 +265,7 @@ const ArticleStorage = (() => {
 
     // Aplicar cambios (solo campos permitidos)
     const allowedFields = ['title', 'author', 'area', 'status', 'reviewer',
-                           'submittedDate', 'assignedDate', 'dueDate', 'completedDate'];
+      'submittedDate', 'assignedDate', 'dueDate', 'completedDate'];
     const updatedArticle = { ...articles[index] };
 
     Object.keys(changes).forEach(key => {
@@ -395,13 +395,13 @@ const StateCalculator = (() => {
 
   function getTrafficLight(article) {
     const today = new Date().toISOString().split('T')[0];
-    if (article.status === 'revisado' || article.status === 'decision') return { emoji: '🟢', label: 'Completado' };
-    if (!article.dueDate) return { emoji: '⚪', label: 'Sin fecha' };
+    if (article.status === 'revisado' || article.status === 'decision') return { emoji: '[OK]', label: 'Completado' };
+    if (!article.dueDate) return { emoji: '[-]', label: 'Sin fecha' };
 
     const daysLeft = Math.ceil((new Date(article.dueDate) - new Date(today)) / (1000 * 60 * 60 * 24));
-    if (daysLeft < 0) return { emoji: '🔴', label: `${Math.abs(daysLeft)}d atrasado` };
-    if (daysLeft <= 5) return { emoji: '🟡', label: `${daysLeft}d restantes` };
-    return { emoji: '🟢', label: `${daysLeft}d restantes` };
+    if (daysLeft < 0) return { emoji: '[!]', label: `${Math.abs(daysLeft)}d atrasado` };
+    if (daysLeft <= 5) return { emoji: '[~]', label: `${daysLeft}d restantes` };
+    return { emoji: '[OK]', label: `${daysLeft}d restantes` };
   }
 
   function getStatusLabel(status) {
@@ -482,9 +482,9 @@ const App = (() => {
     const articles = ArticleStorage.findAll();
 
     switch (currentRole) {
-      case 'editor':  _renderEditorDashboard(articles); break;
+      case 'editor': _renderEditorDashboard(articles); break;
       case 'reviewer': _renderReviewerDashboard(articles); break;
-      case 'author':  _renderAuthorDashboard(articles); break;
+      case 'author': _renderAuthorDashboard(articles); break;
     }
   }
 
@@ -512,9 +512,9 @@ const App = (() => {
       </div>
       ${stats.overdue > 0 ? `
       <div class="stat-card red">
-        <div class="stat-label">⚠️ Atrasados</div>
+        <div class="stat-label">Atrasados</div>
         <div class="stat-value">${stats.overdue}</div>
-        <div class="stat-detail">Requieren atención</div>
+        <div class="stat-detail">Requieren atencion</div>
       </div>` : ''}
     `;
 
@@ -565,7 +565,7 @@ const App = (() => {
       </div>
       ${stats.overdue > 0 ? `
       <div class="stat-card red">
-        <div class="stat-label">⚠️ Atrasados</div>
+        <div class="stat-label">Atrasados</div>
         <div class="stat-value">${stats.overdue}</div>
       </div>` : ''}
     `;
