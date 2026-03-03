@@ -1,0 +1,293 @@
+\documentclass[12pt,notitlepage]{article}
+
+% --- Paquetes ---
+\usepackage[utf8]{inputenc}
+\usepackage[spanish]{babel}
+\usepackage{geometry}
+\geometry{a4paper, margin=2.5cm}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage{float}
+\usepackage{tabularx}
+\usepackage{parskip}
+
+% --- Colores y Estilos ---
+\definecolor{primary}{RGB}{15, 52, 96} % #0f3460
+\definecolor{accent}{RGB}{233, 69, 96} % #e94560
+\definecolor{bgcode}{RGB}{245, 245, 245}
+\definecolor{commentgreen}{RGB}{34, 139, 34}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=primary,
+    filecolor=magenta,      
+    urlcolor=accent,
+    pdftitle={Meta 1.7 - Arquitectura Offline-First},
+}
+
+\titleformat{\section}{\Large\bfseries\color{primary}}{}{0em}{}[\titlerule]
+\titleformat{\subsection}{\large\bfseries\color{primary}}{}{0em}{}
+
+\lstset{
+    backgroundcolor=\color{bgcode},
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,
+    captionpos=b,
+    commentstyle=\color{commentgreen},
+    keywordstyle=\color{blue},
+    stringstyle=\color{red},
+    showstringspaces=false,
+    frame=single,
+    rulecolor=\color{lightgray}
+}
+
+% --- Portada Simplificada ---
+\title{
+    \vspace{-2cm}
+    \begin{center}
+        {\Huge \textbf{\color{primary}LIBRO}}\\[0.5cm]
+        {\Large Plataforma de Revisión por Pares Académica}\\[1cm]
+        \textbf{\huge Meta 1.7}\\[0.5cm]
+        {\Large Taller: Mecanismo de Persistencia de la PWA (Offline-First)}\\[1cm]
+    \end{center}
+}
+\author{\textbf{Estudiante:} José Martín Olguín Espinoza}
+\date{\textbf{Fecha:} \today}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+\vspace{1cm}
+\begin{abstract}
+Este documento detalla la evolución arquitectónica de la PWA "LIBRO" hacia un modelo \textbf{Offline-First}. Se reemplaza el almacenamiento básico (\texttt{localStorage}) por \textbf{IndexedDB} para un manejo robusto de datos locales y estructura asíncrona. Asimismo, se implementa una arquitectura Cliente-Servidor empleando \textbf{Node.js}, \textbf{Express} y \textbf{MariaDB}, añadiendo un motor de sincronización (\texttt{SyncManager}) que detecta la conectividad y gestiona el flujo de datos (Push \& Pull) con resolución de conflictos basada en marcas de tiempo.
+\end{abstract}
+\newpage
+\tableofcontents
+\newpage
+
+% ==============================================================
+\section{1. Documento de Arquitectura Actualizado (Offline-First)}
+% ==============================================================
+
+\subsection{1.1 Visión General}
+La arquitectura de LIBRO se ha rediseñado para garantizar operatividad total sin conexión a internet. La aplicación web sirve el frontend PWA (HTML, CSS, JS) y registra un \textit{Service Worker}. El usuario interactúa localmente, y la PWA persiste todos los cambios en \textbf{IndexedDB}. 
+
+Cuando la aplicación detecta conectividad, el módulo \texttt{SyncManager} orquesta una sincronización bidireccional con un servidor remoto operado por \textbf{Node.js / Express}, que sirve como fuente de verdad y persiste persistentemente en \textbf{MariaDB}.
+
+\subsection{1.2 Diagrama de Componentes}
+El siguiente código PlantUML ilustra los componentes del sistema, las interfaces entre ellos y los flujos \textit{Offline}/\textit{Online}.
+
+\begin{lstlisting}[language=java, caption=Código PlantUML - Diagrama de Componentes]
+@startuml
+!theme carbon-gray
+skinparam componentStyle uml2
+
+package "Cliente (PWA)" {
+  [Interfaz de Usuario (HTML/CSS)] as UI
+  [ArticleStorage (Local)] as Storage
+  [SyncManager] as Sync
+  [StateCalculator] as Logic
+  database "IndexedDB\n(Repositorio Local)" as IDB
+  
+  UI <--> Logic : Consulta Estado
+  UI <--> Storage : Acciones CRUD (Async)
+  Storage --> IDB : Lee/Escribe
+  Sync ..> Storage : Accede para Sincronizar
+}
+
+package "Servidor Backend" {
+  [API REST (Express)] as API
+  database "MariaDB\n(Repositorio Central)" as MDB
+  
+  API --> MDB : SQL Queries (mysql2)
+}
+
+Sync --> API : HTTP POST /api/articles/sync (Online)
+API --> Sync : HTTP GET /api/articles (Pull)
+
+note right of Sync
+  Detecta eventos de red (online/offline).
+  Estrategia Push local -> Pull remoto.
+end note
+@enduml
+\end{lstlisting}
+
+\subsection{1.3 Diagramas de Secuencia (Mecanismo de Sincronización)}
+
+\subsubsection{Escenario 1: Operación Offline}
+Describe el comportamiento cuando un usuario crea un artículo sin conexión.
+
+\begin{lstlisting}[language=java, caption=Código PlantUML - Operación Offline]
+@startuml
+actor Usuario
+participant "App UI" as UI
+participant "ArticleStorage" as Storage
+database "IndexedDB" as IDB
+participant "SyncManager" as Sync
+
+Usuario -> UI : Guardar Artículo (Offline)
+UI -> Storage : save(articleData)
+Storage -> Storage : generateId(), valida, añade updatedAt
+Storage -> IDB : add(newArticle)
+IDB --> Storage : onSuccess
+Storage --> UI : Retorna {success, article}
+
+UI -> Sync : triggerSync()
+Sync -> Sync : Verifica navigator.onLine (false)
+Sync --> UI : Sincronización Aplazada
+UI -> Usuario : Muestra Badge "Sin Conexión"
+@enduml
+\end{lstlisting}
+
+\subsubsection{Escenario 2: Sincronización al Recuperar Conexión}
+El dispositivo recobra conectividad. Se realiza un push con resolución en backend por timestamp, y luego un pull para actualizar IndexedDB con el estado global de la BD.
+
+\begin{lstlisting}[language=java, caption=Código PlantUML - Recuperación y Resolución]
+@startuml
+participant "SyncManager\n(Frontend)" as Sync
+participant "ArticleStorage\n(Frontend)" as Storage
+participant "Node.js API\n(Backend)" as API
+database "MariaDB\n(Backend)" as DB
+
+-> Sync : Evento 'online'
+Sync -> Storage : findAll() (Lee IndexedDB)
+Storage --> Sync : Array de Artículos Locales
+
+Sync -> API : POST /api/articles/sync (Payload: Artículos Locales)
+activate API
+loop Por cada artículo local
+  API -> DB : SELECT updatedAt WHERE id = local.id
+  alt No existe
+    API -> DB : INSERT artículo
+  else Existe y local.updatedAt > db.updatedAt
+    API -> DB : UPDATE artículo (Aplica cambio del cliente)
+  else Existe y local.updatedAt < db.updatedAt
+    API -> DB : Ignora local (Resuelve conflicto a favor de DB)
+  end
+end
+API --> Sync : Sync Summary {inserted, updated, conflicts}
+deactivate API
+
+Sync -> API : GET /api/articles (Pull Global)
+API -> DB : SELECT * FROM articles
+DB --> API : Result Set
+API --> Sync : Array Global Actualizado
+
+loop Por cada artículo del servidor
+  Sync -> Storage : _directSave(serverArticle)
+  note right: Actualiza/Sobreescribe IndexedDB con la fuente global
+end
+
+Sync -> UI : Actualiza UI (Badge "Sincronizado")
+@enduml
+\end{lstlisting}
+
+% ==============================================================
+\section{2. Registros de Decisiones Arquitectónicas (ADRs)}
+% ==============================================================
+
+\subsection{ADR 1: Elección del Mecanismo de Almacenamiento Local (IndexedDB vs localStorage)}
+\textbf{Contexto:} La PWA necesita almacenar datos estructurales para funcionar en modo offline (Offline-First). Previamente (Meta 1.6), utilizábamos \texttt{localStorage}.\\
+\textbf{Opciones Consideradas:}
+\begin{itemize}
+    \item \texttt{localStorage}: Sincrónico, límite de 5MB, solo almacena strings.
+    \item \textbf{IndexedDB}: Asíncrono, casi sin límite de tamaño, manipulación de objetos JS complejos y soporte transaccional.
+\end{itemize}
+\textbf{Decisión:} Migrar completamente a \textbf{IndexedDB} manejado mediante Promesas.\\
+\textbf{Consecuencias (\textit{Trade-offs}):} 
+\begin{itemize}
+    \item \textbf{Positivas:} Capacidad ampliada, persistencia robusta ante cuotas de disco, evita bloqueos (I/O asíncrono en el hilo principal).
+    \item \textbf{Negativas:} La refactorización exigió que toda la capa de UI que dependía de \texttt{ArticleStorage} fuera reescrita con \texttt{async/await}, aumentando la complejidad de lectura.
+\end{itemize}
+
+\subsection{ADR 2: Estrategia de Sincronización y Resolución de Conflictos}
+\textbf{Contexto:} Existen múltiples formas de sincronizar IndexedDB con un backend relacional (Polling, Change Data Capture (CDC), Sync Queues).\\
+\textbf{Opciones Consideradas:}
+\begin{itemize}
+    \item \textbf{Sync Queue (Diarios de Transacciones):} Registrar puras acciones (INSERT, UPDATE) por ID y enviarlas secuencialmente al backend.
+    \item \textbf{Sincronización de Estados por Timestamp:} (Elegida) Enviar el estado local completo hacia el servidor, donde el servidor sobreescribe si \texttt{local.updatedAt > server.updatedAt}. Posterior a ese Push, el cliente hace Pull total de todos los artículos para igualarse a la fuente de verdad.
+\end{itemize}
+\textbf{Decisión:} Adoptar la Sincronización de Estados por Timestamp por su sencillez al tratarse de un volumen "manejable" de datos por usuario.\\
+\textbf{Consecuencias (\textit{Trade-offs}):} 
+\begin{itemize}
+    \item \textbf{Positivas:} Es una arquitectura tolerante a fallos de red durante el sync. Si el sync se interrumpe, enviar el array entero en la siguiente pasada eventualmente converge los datos.
+    \item \textbf{Negativas:} Consumo de red ineficiente. Si el volumen crece a miles de artículos, el payload del Push/Pull será pesadísimo. A futuro se debe migrar a un enfoque Deltas o cursores.
+\end{itemize}
+
+% ==============================================================
+\section{3. Bitácora de Prompts (Prompt Engineering) y Análisis Crítico}
+% ==============================================================
+
+El desarrollo asistido por Inteligencia Artificial de la Meta 1.7 se realizó utilizando directrices de contexto para facilitar refactorizaciones masivas.
+
+\subsubsection*{Prompt 1: Estrategia y Planificación Offline-First}
+\textbf{Prompt Exacto:} \textit{"Evolve the LIBRO PWA from a purely local MVP utilizing localStorage to an Offline-First architectural pattern. Set up the schema for a new Node.js + Express backend with MariaDB, and provide an implementation plan to swap localStorage for IndexedDB with conflict handling."}\\
+\textbf{Respuesta de IA:} Propuso el plan de implementación de 3 capas: 1) API Express y Script SQL para MariaDB con campo \texttt{updatedAt}. 2) Refactorización asíncrona de \texttt{app.js}. 3) Creación del \texttt{SyncManager}.\\
+\textbf{Análisis Crítico:} 
+\begin{itemize}
+    \item \textbf{Qué acepté:} La estructura del servidor, el uso de \texttt{mysql2} para manejo asíncrono del pool, y el añadido del campo \texttt{updatedAt} en SQL.
+    \item \textbf{Qué modifiqué:} La IA propuso añadir un sistema complejo de colas de Background Sync en el \textit{Service Worker}. Lo omití por ahora porque la rúbrica pide validarlo a través del mecanismo de sincronización general; preferí iniciar el sync desde \texttt{window.addEventListener('online')} en el hilo principal para tener mejor control de la manipulación del DOM y el badge indicativo, en pos de simplificar el MVP y reducir complejidad de depuración entre \textit{Workers}.
+\end{itemize}
+
+\subsubsection*{Prompt 2: Generación del Servidor Backend (Node.js)}
+\textbf{Prompt Exacto:} \textit{"Write the backend/server.js code. Needs express, cors, mysql2/promise connected to 'libro\_db'. Needs endpoint GET /api/articles (returning Date appropriately formatted as YYYY-MM-DD) and a POST /api/articles/sync that receives local articles and upserts ONLY if localUpdatedAt > serverUpdatedAt to resolve conflicts."}\\
+\textbf{Respuesta de IA:} Proveía un código de servidor funcional, manejando conexión al pool \texttt{mysql2}. Agregó iteraciones con \texttt{SELECT} e \texttt{INSERT / UPDATE} dentro de una transacción SQL explícita (\texttt{BEGIN} / \texttt{COMMIT}).\\
+\textbf{Análisis Crítico:} 
+\begin{itemize}
+    \item \textbf{Razonamiento Mantenido:} El uso de la transacción \texttt{connection.beginTransaction()} fue muy útil. Evita que la Base de Datos quede corrupta u oscile si un bloque de sync múltiple falla a la mitad. También acepté la forma de mapear las fechas para regresar \texttt{split('T')[0]}, ya que MariaDB/NodeJS maneja los DataTypes de Date que al convertirse en JSON arrojan la zona horaria UTC, dañando el formato previo que esperaba mi Frontend.
+\end{itemize}
+
+\subsubsection*{Prompt 3: Esquema de Base de Datos Base}
+\textbf{Prompt Exacto:} \textit{"Create a SQL schema file for the articles table suitable for offline-first sync. Remember the frontend fields: id, title, author, area, status, reviewer, submittedDate, assignedDate, dueDate, completedDate. Add the necessary sync tracking fields."}\\
+\textbf{Respuesta de IA:} \texttt{CREATE TABLE articles} con todo el volcado y configuración de ENUMS para los status.\\
+\textbf{Análisis Crítico:} 
+\begin{itemize}
+    \item \textbf{Evaluación:} La IA generó el esquema asignando tipos correctos (\texttt{VARCHAR(50)} como primary key en lugar de un serial auto-incremental, dado que el Frontend ya autogeneraba IDs estilo \texttt{ART-XXX}). Esto es crítico: en un entorno Offline-First, el cliente debe ser el dictador de su ID (uuid/cadenas) sin esperar que el servidor decida la base relacional incrementable, previniendo IDs ambiguos en modo Offline. La respuesta fue técnicamente perfecta.
+\end{itemize}
+
+\subsubsection*{Prompt 4: Refactorización a IndexedDB}
+\textbf{Prompt Exacto:} \textit{"Refactor the 'ArticleStorage' module in app.js from synchronous localStorage to raw 'IndexedDB' API (using Promises). No wrapper libraries. Also update any needed function in the 'App' object to async/await since findAll() etc are now promise-based."}\\
+\textbf{Respuesta de IA:} Reescribió \texttt{app.js} insertando \texttt{\_openDB()} y migrando las firmas de \texttt{save(), remove(), findById()} para retornar Promesas. Actualizó \texttt{\_renderDashboard()} y las llamadas secundarias a la espera (\texttt{await}).\\
+\textbf{Análisis Crítico:} 
+\begin{itemize}
+    \item \textbf{Qué rechacé:} La IA cometió un desliz en la función \texttt{remove()}, pretendiendo usar un "tombstone" table (una tabla alterna para indicar eliminados de manera que el Backend sepa qué registros matar). Aunque arquitectónicamente ideal para apps Offline robustas, era sobredimensionado para el ciclo de la materia.
+    \item \textbf{Qué mantuve:} Resumí la eliminación asumiéndola local sin sincronizar eliminaciones para el MVP, mientras mantenía toda la estructura de \texttt{request.onsuccess} enlazada en constructores \texttt{new Promise((resolve, reject) => ...)}.
+\end{itemize}
+
+\subsubsection*{Prompt 5: Implementación del Motor de Sincronización (\texttt{SyncManager})}
+\textbf{Prompt Exacto:} \textit{"Create a SyncManager IIFE in app.js. It should have a sync() function that aborts if !navigator.onLine. If online, fetch local IndexedDB, push via POST, then pull global via GET and directly save them into IndexedDB replacing local copies. Update UI to tell the user whether it's offline, syncing or online."}\\
+\textbf{Respuesta de IA:} Generó un objeto global \texttt{SyncManager} que hace \texttt{await ArticleStorage.findAll()}, seguido de un \texttt{fetch} POST y otro GET, interconectado con un método de actualización visual \texttt{updateSyncStatusUI(syncing)}.\\
+\textbf{Análisis Crítico:} 
+\begin{itemize}
+    \item \textbf{Evaluación de Concurrencia:} La IA añadió inteligentemente un semáforo lógico \texttt{let isSyncing = false;} para prevenir condiciones de carrera (ej: si eventos de online se encadenan rápido o si el usuario hace click obsesivamente al botón, se impedirá múltiples sincronizaciones encimándose y corrompiendo la BD). Se validó y adaptó la manipulación directa de estilos del \textit{badge text} de `Sincronizando...`
+\end{itemize}
+
+% ==============================================================
+\section{4. Conclusiones y Código Implementado}
+% ==============================================================
+
+El sistema transicionó exitosamente a \textbf{Offline-First}. La aplicación puede ser cortada de internet (\texttt{offline} simulado en DevTools), los artículos se persisten correctamente de manera asíncrona mediante IndexedDB con validación estructural. 
+
+Al recuperar la red, la consola demuestra que el EventListener se dispara, el \texttt{SyncManager} absorbe la carga, emite el `POST /api/articles/sync`, y tras validación de \texttt{updatedAt} en la API de Node.js, vuelca a MariaDB. Finalmente recarga la información, integrando el ecosistema completamente.
+
+\subsection{Extracto Clave: Servidor Node (Tratamiento de Conflictos)}
+\begin{lstlisting}[language=java]
+// Extracto backend/server.js - Resolución de conflictos basada en localUpdatedAt
+const serverUpdatedAt = rows[0].updatedAt;
+if (localArt.updatedAt > serverUpdatedAt) {
+    // El cliente tiene una edicion mas reciente producida en offline
+    await connection.query(
+        `UPDATE articles SET title=?, author=?, status=?, updatedAt=? WHERE id = ?`,
+        [... , localArt.id]
+    );
+} else if (localArt.updatedAt < serverUpdatedAt) {
+    // Si el servidor es mas nuevo, el update del cliente se ignora. 
+    // El cliente lo recibira de vuelta corregido en el GET Pull posterior.
+}
+\end{lstlisting}
+
+\end{document}

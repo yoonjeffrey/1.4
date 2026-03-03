@@ -211,6 +211,11 @@ body {
   color: #991b1b;
 }
 
+.conn-badge.warning {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
 .btn-ghost {
   background: none;
   border: 1px solid var(--border);

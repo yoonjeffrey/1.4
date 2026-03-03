@@ -1,159 +1,92 @@
 /* ============================================
    LIBRO - PWA de Revisión por Pares Académica
-   Segundo Incremento: Gestor de Flujo de Artículos
+   Meta 1.7: Arquitectura Offline-First
    
    Capas implementadas:
    - UI:           RoleSelector, StatusDashboard
-   - Lógica:       StateCalculator, ArticleManager
-   - Persistencia: ArticleStorage (CRUD completo)
+   - Lógica:       StateCalculator
+   - Persistencia: ArticleStorage (IndexedDB - Async)
+   - Sincronización: SyncManager
    ============================================ */
 
 // ==============================================
-// CAPA DE PERSISTENCIA - ArticleStorage (CRUD)
+// CAPA DE PERSISTENCIA - ArticleStorage (IndexedDB)
 // ==============================================
 const ArticleStorage = (() => {
-  const STORAGE_KEY = 'libro_articles';
+  const DB_NAME = 'libro_db';
+  const STORE_NAME = 'articles';
+  let dbPromise = null;
 
   // Datos de demostración precargados (seed data)
   const DEMO_DATA = [
     {
-      id: 'ART-001',
-      title: 'Optimización de algoritmos de ordenamiento en GPU',
-      author: 'Carlos Méndez',
-      area: 'Ciencias de la Computación',
-      status: 'revisado',
-      reviewer: 'Dra. Elena Ríos',
-      submittedDate: '2026-01-15',
-      assignedDate: '2026-01-17',
-      dueDate: '2026-02-07',
-      completedDate: '2026-02-03'
+      id: 'ART-001', title: 'Optimización de algoritmos de ordenamiento en GPU', author: 'Carlos Méndez', area: 'Ciencias de la Computación',
+      status: 'revisado', reviewer: 'Dra. Elena Ríos', submittedDate: '2026-01-15', assignedDate: '2026-01-17', dueDate: '2026-02-07', completedDate: '2026-02-03', updatedAt: Date.now() - 100000
     },
     {
-      id: 'ART-002',
-      title: 'Machine Learning aplicado a detección de fraude bancario',
-      author: 'Ana López García',
-      area: 'Inteligencia Artificial',
-      status: 'en-revision',
-      reviewer: 'Dr. Marco Fuentes',
-      submittedDate: '2026-01-22',
-      assignedDate: '2026-01-24',
-      dueDate: '2026-02-14',
-      completedDate: null
+      id: 'ART-002', title: 'Machine Learning aplicado a detección de fraude bancario', author: 'Ana López García', area: 'Inteligencia Artificial',
+      status: 'en-revision', reviewer: 'Dr. Marco Fuentes', submittedDate: '2026-01-22', assignedDate: '2026-01-24', dueDate: '2026-02-14', completedDate: null, updatedAt: Date.now() - 90000
     },
     {
-      id: 'ART-003',
-      title: 'Redes neuronales para predicción de terremotos',
-      author: 'Roberto Sánchez',
-      area: 'Geociencias',
-      status: 'asignado',
-      reviewer: 'Dra. Elena Ríos',
-      submittedDate: '2026-01-28',
-      assignedDate: '2026-02-01',
-      dueDate: '2026-02-22',
-      completedDate: null
+      id: 'ART-003', title: 'Redes neuronales para predicción de terremotos', author: 'Roberto Sánchez', area: 'Geociencias',
+      status: 'asignado', reviewer: 'Dra. Elena Ríos', submittedDate: '2026-01-28', assignedDate: '2026-02-01', dueDate: '2026-02-22', completedDate: null, updatedAt: Date.now() - 80000
     },
     {
-      id: 'ART-004',
-      title: 'Protocolos de seguridad en IoT industrial',
-      author: 'Carlos Méndez',
-      area: 'Ciberseguridad',
-      status: 'enviado',
-      reviewer: null,
-      submittedDate: '2026-02-05',
-      assignedDate: null,
-      dueDate: null,
-      completedDate: null
+      id: 'ART-004', title: 'Protocolos de seguridad en IoT industrial', author: 'Carlos Méndez', area: 'Ciberseguridad',
+      status: 'enviado', reviewer: null, submittedDate: '2026-02-05', assignedDate: null, dueDate: null, completedDate: null, updatedAt: Date.now() - 70000
     },
     {
-      id: 'ART-005',
-      title: 'Análisis de sentimiento en redes sociales con NLP',
-      author: 'Lucía Fernández',
-      area: 'Procesamiento de Lenguaje Natural',
-      status: 'en-revision',
-      reviewer: 'Dr. Javier Herrera',
-      submittedDate: '2026-01-10',
-      assignedDate: '2026-01-12',
-      dueDate: '2026-02-02', // overdue!
-      completedDate: null
+      id: 'ART-005', title: 'Análisis de sentimiento en redes sociales con NLP', author: 'Lucía Fernández', area: 'Procesamiento de Lenguaje Natural',
+      status: 'en-revision', reviewer: 'Dr. Javier Herrera', submittedDate: '2026-01-10', assignedDate: '2026-01-12', dueDate: '2026-02-02', completedDate: null, updatedAt: Date.now() - 60000
     }
   ];
 
-  // --- Funciones internas de acceso a localStorage ---
-
-  /**
-   * Lee y deserializa los artículos desde localStorage.
-   * @returns {Array|null} Array de artículos o null si no existe.
-   */
-  function _loadFromStorage() {
-    try {
-      const data = localStorage.getItem(STORAGE_KEY);
-      return data ? JSON.parse(data) : null;
-    } catch (err) {
-      console.error('[ArticleStorage] Error al leer localStorage:', err);
-      return null;
+  function _openDB() {
+    if (!dbPromise) {
+      dbPromise = new Promise((resolve, reject) => {
+        const request = indexedDB.open(DB_NAME, 1);
+        request.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+          }
+        };
+        request.onsuccess = (e) => resolve(e.target.result);
+        request.onerror = (e) => reject(e.target.error);
+      });
     }
+    return dbPromise;
   }
 
-  /**
-   * Serializa y guarda el array de artículos en localStorage.
-   * @param {Array} articles - Array de artículos a persistir.
-   * @returns {{success: boolean, error?: string}}
-   */
-  function _persistToStorage(articles) {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(articles));
-      return { success: true };
-    } catch (err) {
-      const errorMsg = err.name === 'QuotaExceededError'
-        ? 'Almacenamiento lleno. No se pueden guardar más datos.'
-        : `Error al guardar: ${err.message}`;
-      console.error('[ArticleStorage]', errorMsg);
-      return { success: false, error: errorMsg };
-    }
+  async function _getStore(mode) {
+    const db = await _openDB();
+    return db.transaction(STORE_NAME, mode).objectStore(STORE_NAME);
   }
 
-  /**
-   * Valida que un artículo tenga los campos requeridos.
-   * @param {Object} article - Artículo a validar.
-   * @returns {{valid: boolean, errors: string[]}}
-   */
   function _validateArticle(article) {
     const errors = [];
-    if (!article.title || typeof article.title !== 'string' || article.title.trim().length < 3) {
-      errors.push('El título es obligatorio y debe tener mínimo 3 caracteres.');
-    }
-    if (!article.author || typeof article.author !== 'string' || article.author.trim().length === 0) {
-      errors.push('El autor es obligatorio.');
-    }
-    if (!article.area || typeof article.area !== 'string' || article.area.trim().length === 0) {
-      errors.push('El área temática es obligatoria.');
-    }
+    if (!article.title || typeof article.title !== 'string' || article.title.trim().length < 3) errors.push('El título es obligatorio.');
+    if (!article.author || typeof article.author !== 'string' || article.author.trim().length === 0) errors.push('El autor es obligatorio.');
+    if (!article.area || typeof article.area !== 'string' || article.area.trim().length === 0) errors.push('El área temática es obligatoria.');
     return { valid: errors.length === 0, errors };
   }
 
-  // --- Métodos públicos ---
-
-  /**
-   * Inicializa el almacenamiento. Si no existen datos,
-   * carga los datos de demostración (seed data).
-   */
-  function init() {
-    const existing = _loadFromStorage();
-    if (!existing) {
-      _persistToStorage(DEMO_DATA);
-      console.log('[ArticleStorage] Datos de demostración cargados:', DEMO_DATA.length, 'artículos.');
+  async function init() {
+    const articles = await findAll();
+    if (articles.length === 0) {
+      console.log('[ArticleStorage] BD vacía, cargando seed data...');
+      const store = await _getStore('readwrite');
+      DEMO_DATA.forEach(a => store.put(a));
+      return new Promise((resolve) => {
+        store.transaction.oncomplete = () => resolve();
+      });
     } else {
-      console.log('[ArticleStorage] Datos existentes cargados:', existing.length, 'artículos.');
+      console.log(`[ArticleStorage] BD lista. ${articles.length} artículos encontrados.`);
     }
   }
 
-  /**
-   * Genera un ID secuencial único con formato ART-XXX.
-   * Busca el ID más alto existente e incrementa en 1.
-   * @returns {string} ID generado (ej. "ART-006").
-   */
-  function generateId() {
-    const articles = findAll();
+  async function generateId() {
+    const articles = await findAll();
     let maxNum = 0;
     articles.forEach(a => {
       const match = a.id.match(/^ART-(\d+)$/);
@@ -162,71 +95,48 @@ const ArticleStorage = (() => {
         if (num > maxNum) maxNum = num;
       }
     });
-    const nextNum = maxNum + 1;
-    return `ART-${String(nextNum).padStart(3, '0')}`;
+    return `ART-${String(maxNum + 1).padStart(3, '0')}`;
   }
 
-  /**
-   * Retorna todos los artículos almacenados.
-   * @returns {Array} Array de artículos (vacío si no hay datos).
-   */
-  function findAll() {
-    return _loadFromStorage() || [];
+  async function findAll() {
+    const store = await _getStore('readonly');
+    const request = store.getAll();
+    return new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
   }
 
-  /**
-   * Busca un artículo por su ID.
-   * @param {string} id - ID del artículo (ej. "ART-001").
-   * @returns {Object|null} Artículo encontrado o null.
-   */
-  function findById(id) {
-    return findAll().find(a => a.id === id) || null;
+  async function findById(id) {
+    const store = await _getStore('readonly');
+    const request = store.get(id);
+    return new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result || null);
+      request.onerror = () => reject(request.error);
+    });
   }
 
-  /**
-   * Filtra artículos por estado.
-   * @param {string} status - Estado a filtrar (ej. "enviado", "asignado").
-   * @returns {Array} Artículos que coinciden con el estado.
-   */
-  function findByStatus(status) {
-    return findAll().filter(a => a.status === status);
+  async function findByStatus(status) {
+    const all = await findAll();
+    return all.filter(a => a.status === status);
   }
 
-  /**
-   * Filtra artículos por nombre del revisor asignado.
-   * @param {string} reviewerName - Nombre del revisor.
-   * @returns {Array} Artículos asignados al revisor.
-   */
-  function findByReviewer(reviewerName) {
-    return findAll().filter(a => a.reviewer === reviewerName);
+  async function findByReviewer(reviewerName) {
+    const all = await findAll();
+    return all.filter(a => a.reviewer === reviewerName);
   }
 
-  /**
-   * Filtra artículos por nombre del autor.
-   * @param {string} authorName - Nombre del autor.
-   * @returns {Array} Artículos del autor.
-   */
-  function findByAuthor(authorName) {
-    return findAll().filter(a => a.author === authorName);
+  async function findByAuthor(authorName) {
+    const all = await findAll();
+    return all.filter(a => a.author === authorName);
   }
 
-  /**
-   * Crea y persiste un nuevo artículo.
-   * Genera ID automático, establece estado "enviado" y fecha de envío.
-   * @param {Object} articleData - Datos del artículo {title, author, area}.
-   * @returns {{success: boolean, article?: Object, error?: string}}
-   */
-  function save(articleData) {
-    // Validar datos de entrada
+  async function save(articleData) {
     const validation = _validateArticle(articleData);
-    if (!validation.valid) {
-      console.warn('[ArticleStorage] Validación fallida:', validation.errors);
-      return { success: false, error: validation.errors.join(' ') };
-    }
+    if (!validation.valid) return { success: false, error: validation.errors.join(' ') };
 
-    const articles = findAll();
     const newArticle = {
-      id: generateId(),
+      id: await generateId(),
       title: articleData.title.trim(),
       author: articleData.author.trim(),
       area: articleData.area.trim(),
@@ -235,114 +145,160 @@ const ArticleStorage = (() => {
       submittedDate: new Date().toISOString().split('T')[0],
       assignedDate: null,
       dueDate: null,
-      completedDate: null
+      completedDate: null,
+      updatedAt: Date.now()
     };
 
-    articles.push(newArticle);
-    const result = _persistToStorage(articles);
+    const store = await _getStore('readwrite');
+    const request = store.add(newArticle);
 
-    if (result.success) {
-      console.log('[ArticleStorage] Artículo creado:', newArticle.id, '-', newArticle.title);
-      return { success: true, article: newArticle };
-    }
-    return { success: false, error: result.error };
+    return new Promise((resolve, reject) => {
+      request.onsuccess = () => {
+        console.log('[ArticleStorage] Creado:', newArticle.id);
+        SyncManager.triggerSync(); // Auto-sync if online
+        resolve({ success: true, article: newArticle });
+      };
+      request.onerror = () => resolve({ success: false, error: request.error.message });
+    });
   }
 
-  /**
-   * Actualiza campos específicos de un artículo existente.
-   * @param {string} id - ID del artículo a actualizar.
-   * @param {Object} changes - Campos a modificar (ej. {status, reviewer, dueDate}).
-   * @returns {{success: boolean, article?: Object, error?: string}}
-   */
-  function update(id, changes) {
-    const articles = findAll();
-    const index = articles.findIndex(a => a.id === id);
+  async function update(id, changes) {
+    const article = await findById(id);
+    if (!article) return { success: false, error: `Artículo ${id} no encontrado.` };
 
-    if (index === -1) {
-      console.warn('[ArticleStorage] Artículo no encontrado:', id);
-      return { success: false, error: `Artículo ${id} no encontrado.` };
-    }
-
-    // Aplicar cambios (solo campos permitidos)
-    const allowedFields = ['title', 'author', 'area', 'status', 'reviewer',
-      'submittedDate', 'assignedDate', 'dueDate', 'completedDate'];
-    const updatedArticle = { ...articles[index] };
-
+    const allowedFields = ['title', 'author', 'area', 'status', 'reviewer', 'submittedDate', 'assignedDate', 'dueDate', 'completedDate'];
     Object.keys(changes).forEach(key => {
       if (allowedFields.includes(key)) {
-        updatedArticle[key] = changes[key];
-      } else {
-        console.warn('[ArticleStorage] Campo no permitido ignorado:', key);
+        article[key] = changes[key];
       }
     });
+    article.updatedAt = Date.now(); // Mark as updated for sync resolution
 
-    articles[index] = updatedArticle;
-    const result = _persistToStorage(articles);
+    const store = await _getStore('readwrite');
+    const request = store.put(article);
 
-    if (result.success) {
-      console.log('[ArticleStorage] Artículo actualizado:', id, changes);
-      return { success: true, article: updatedArticle };
-    }
-    return { success: false, error: result.error };
+    return new Promise((resolve, reject) => {
+      request.onsuccess = () => {
+        console.log('[ArticleStorage] Actualizado:', id);
+        SyncManager.triggerSync();
+        resolve({ success: true, article });
+      };
+      request.onerror = () => resolve({ success: false, error: request.error.message });
+    });
   }
 
-  /**
-   * Elimina un artículo por su ID.
-   * @param {string} id - ID del artículo a eliminar.
-   * @returns {{success: boolean, error?: string}}
-   */
-  function remove(id) {
-    const articles = findAll();
-    const index = articles.findIndex(a => a.id === id);
-
-    if (index === -1) {
-      console.warn('[ArticleStorage] Artículo no encontrado para eliminar:', id);
-      return { success: false, error: `Artículo ${id} no encontrado.` };
-    }
-
-    const removed = articles.splice(index, 1)[0];
-    const result = _persistToStorage(articles);
-
-    if (result.success) {
-      console.log('[ArticleStorage] Artículo eliminado:', removed.id, '-', removed.title);
-      return { success: true };
-    }
-    return { success: false, error: result.error };
+  async function remove(id) {
+    const store = await _getStore('readwrite');
+    const request = store.delete(id);
+    return new Promise((resolve, reject) => {
+      request.onsuccess = () => {
+        console.log('[ArticleStorage] Eliminado:', id);
+        // Deletions would need a tombstone table for true sync. For MVP, we skip deletion sync.
+        resolve({ success: true });
+      };
+      request.onerror = () => resolve({ success: false, error: request.error.message });
+    });
   }
 
-  /**
-   * Elimina todos los artículos y recarga los datos de demostración.
-   * Útil para pruebas y depuración.
-   * @returns {{success: boolean}}
-   */
-  function resetToDemo() {
-    const result = _persistToStorage(DEMO_DATA);
-    if (result.success) {
-      console.log('[ArticleStorage] Datos reiniciados a demostración.');
-    }
-    return result;
+  // Used only by SyncManager to update DB directly without modifying updatedAt
+  async function _directSave(article) {
+    const store = await _getStore('readwrite');
+    store.put(article);
   }
 
-  return {
-    init, generateId,
-    findAll, findById, findByStatus, findByReviewer, findByAuthor,
-    save, update, remove, resetToDemo
-  };
+  return { init, generateId, findAll, findById, findByStatus, findByReviewer, findByAuthor, save, update, remove, _directSave };
 })();
 
+// ==============================================
+// SINCRONIZACIÓN - SyncManager
+// ==============================================
+const SyncManager = (() => {
+  const API_URL = 'http://localhost:3000/api/articles';
+  let isSyncing = false;
+
+  async function sync() {
+    if (!navigator.onLine) {
+      console.log('[SyncManager] Offline. Sync aplazada.');
+      return;
+    }
+    if (isSyncing) return;
+
+    isSyncing = true;
+    try {
+      console.log('[SyncManager] Iniciando sincronización...');
+      updateSyncStatusUI(true);
+
+      // 1. Push local changes
+      const localArticles = await ArticleStorage.findAll();
+      const pushRes = await fetch(`${API_URL}/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ articles: localArticles })
+      });
+      if (!pushRes.ok) throw new Error('Error al empujar datos al servidor');
+      const syncResult = await pushRes.json();
+      console.log('[SyncManager] Push completado:', syncResult.stats);
+
+      // 2. Pull server updates (to resolve conflicts or fetch new items)
+      const pullRes = await fetch(API_URL);
+      if (!pullRes.ok) throw new Error('Error al obtener datos del servidor');
+      const serverArticles = await pullRes.json();
+
+      for (const sa of serverArticles) {
+        // Enforce the backend's strict truth (if it won conflict resolution) over local
+        await ArticleStorage._directSave(sa);
+      }
+      console.log('[SyncManager] Pull completado. BD Sincronizada.');
+
+      // Refresh UI if necessary
+      if (window.refreshDashboard) window.refreshDashboard();
+
+    } catch (err) {
+      console.error('[SyncManager] Fallo en sincronización:', err);
+    } finally {
+      isSyncing = false;
+      updateSyncStatusUI(false);
+    }
+  }
+
+  // Escuchar eventos de red
+  window.addEventListener('online', () => {
+    console.log('[Network] Conexión recuperada.');
+    sync();
+  });
+
+  function triggerSync() {
+    sync();
+  }
+
+  function updateSyncStatusUI(syncing) {
+    const connBadge = document.getElementById('connection-status');
+    if (!connBadge) return;
+    if (!navigator.onLine) {
+      connBadge.textContent = '● Sin conexion';
+      connBadge.className = 'conn-badge offline';
+    } else if (syncing) {
+      connBadge.textContent = '↻ Sincronizando...';
+      connBadge.className = 'conn-badge warning'; // Need to add warning class in css if wanted, else blue
+      connBadge.style.background = '#dbeafe';
+      connBadge.style.color = '#1e40af';
+    } else {
+      connBadge.textContent = '● En linea (Sincronizado)';
+      connBadge.className = 'conn-badge online';
+      connBadge.style.background = '#d1fae5';
+      connBadge.style.color = '#065f46';
+    }
+  }
+
+  return { sync, triggerSync, updateSyncStatusUI };
+})();
 
 // ==============================================
 // CAPA DE LÓGICA - StateCalculator
 // ==============================================
 const StateCalculator = (() => {
   const STATUS_ORDER = ['enviado', 'asignado', 'en-revision', 'revisado', 'decision'];
-  const STATUS_LABELS = {
-    'enviado': 'Enviado',
-    'asignado': 'Asignado',
-    'en-revision': 'En Revisión',
-    'revisado': 'Revisado',
-    'decision': 'Decisión Final'
-  };
+  const STATUS_LABELS = { 'enviado': 'Enviado', 'asignado': 'Asignado', 'en-revision': 'En Revisión', 'revisado': 'Revisado', 'decision': 'Decisión Final' };
 
   function getEditorStats(articles) {
     const today = new Date().toISOString().split('T')[0];
@@ -350,10 +306,7 @@ const StateCalculator = (() => {
     const pending = articles.filter(a => a.status === 'enviado').length;
     const inReview = articles.filter(a => a.status === 'en-revision' || a.status === 'asignado').length;
     const completed = articles.filter(a => a.status === 'revisado' || a.status === 'decision').length;
-    const overdue = articles.filter(a =>
-      a.dueDate && a.dueDate < today && a.status !== 'revisado' && a.status !== 'decision'
-    ).length;
-
+    const overdue = articles.filter(a => a.dueDate && a.dueDate < today && a.status !== 'revisado' && a.status !== 'decision').length;
     return { total, pending, inReview, completed, overdue };
   }
 
@@ -362,10 +315,7 @@ const StateCalculator = (() => {
     const today = new Date().toISOString().split('T')[0];
     const pendingReview = myArticles.filter(a => a.status === 'asignado' || a.status === 'en-revision').length;
     const completed = myArticles.filter(a => a.status === 'revisado').length;
-    const overdue = myArticles.filter(a =>
-      a.dueDate && a.dueDate < today && a.status !== 'revisado' && a.status !== 'decision'
-    ).length;
-
+    const overdue = myArticles.filter(a => a.dueDate && a.dueDate < today && a.status !== 'revisado' && a.status !== 'decision').length;
     return { total: myArticles.length, pendingReview, completed, overdue };
   }
 
@@ -374,7 +324,6 @@ const StateCalculator = (() => {
     const total = myArticles.length;
     const inProgress = myArticles.filter(a => a.status !== 'revisado' && a.status !== 'decision').length;
     const completed = myArticles.filter(a => a.status === 'revisado' || a.status === 'decision').length;
-
     return { total, inProgress, completed };
   }
 
@@ -411,32 +360,37 @@ const StateCalculator = (() => {
   return { getEditorStats, getReviewerStats, getAuthorStats, getProgressPercent, getProgressClass, getTrafficLight, getStatusLabel };
 })();
 
-
 // ==============================================
 // CAPA DE UI - RoleSelector + StatusDashboard
 // ==============================================
 const App = (() => {
   let currentRole = null;
 
-  // DOM refs
   const roleScreen = document.getElementById('role-screen');
   const dashboardScreen = document.getElementById('dashboard-screen');
   const roleBtns = document.querySelectorAll('.role-btn');
   const changeRoleBtn = document.getElementById('change-role-btn');
   const roleBadge = document.getElementById('role-badge');
-  const connStatus = document.getElementById('connection-status');
   const statsRow = document.getElementById('stats-row');
   const tableTitle = document.getElementById('table-title');
   const tableHeader = document.getElementById('table-header');
   const tableBody = document.getElementById('table-body');
   const emptyMsg = document.getElementById('empty-msg');
 
-  function init() {
-    ArticleStorage.init();
-    _bindEvents();
-    _updateConnectivity();
+  async function init() {
+    await ArticleStorage.init();
 
-    // Restore previous role if any
+    _bindEvents();
+    SyncManager.updateSyncStatusUI();
+
+    // Auto sync on start
+    await SyncManager.sync();
+
+    // Export so SyncManager can refresh UI on pull
+    window.refreshDashboard = async () => {
+      if (currentRole) await _renderDashboard();
+    };
+
     const savedRole = localStorage.getItem('libro_role');
     if (savedRole) {
       _selectRole(savedRole);
@@ -448,9 +402,7 @@ const App = (() => {
       btn.addEventListener('click', () => _selectRole(btn.dataset.role));
     });
     changeRoleBtn.addEventListener('click', _goToRoleScreen);
-
-    window.addEventListener('online', _updateConnectivity);
-    window.addEventListener('offline', _updateConnectivity);
+    window.addEventListener('offline', () => SyncManager.updateSyncStatusUI(false));
   }
 
   function _selectRole(role) {
@@ -466,20 +418,19 @@ const App = (() => {
     dashboardScreen.classList.remove('active');
   }
 
-  function _showDashboard() {
+  async function _showDashboard() {
     roleScreen.classList.remove('active');
     dashboardScreen.classList.add('active');
 
-    // Update badge
     const roleNames = { editor: 'Editor', reviewer: 'Revisor', author: 'Autor' };
     roleBadge.textContent = roleNames[currentRole];
     roleBadge.className = `badge badge-${currentRole}`;
 
-    _renderDashboard();
+    await _renderDashboard();
   }
 
-  function _renderDashboard() {
-    const articles = ArticleStorage.findAll();
+  async function _renderDashboard() {
+    const articles = await ArticleStorage.findAll();
 
     switch (currentRole) {
       case 'editor': _renderEditorDashboard(articles); break;
@@ -488,10 +439,8 @@ const App = (() => {
     }
   }
 
-  // -------- EDITOR DASHBOARD --------
   function _renderEditorDashboard(articles) {
     const stats = StateCalculator.getEditorStats(articles);
-
     statsRow.innerHTML = `
       <div class="stat-card blue">
         <div class="stat-label">Total Artículos</div>
@@ -510,146 +459,77 @@ const App = (() => {
         <div class="stat-label">Completados</div>
         <div class="stat-value">${stats.completed}</div>
       </div>
-      ${stats.overdue > 0 ? `
-      <div class="stat-card red">
-        <div class="stat-label">Atrasados</div>
-        <div class="stat-value">${stats.overdue}</div>
-        <div class="stat-detail">Requieren atencion</div>
-      </div>` : ''}
+      ${stats.overdue > 0 ? `<div class="stat-card red"><div class="stat-label">Atrasados</div><div class="stat-value">${stats.overdue}</div><div class="stat-detail">Requieren atencion</div></div>` : ''}
     `;
 
     tableTitle.textContent = 'Panel de Control - Todos los Artículos';
-    tableHeader.innerHTML = `
-      <th>ID</th><th>Título</th><th>Autor</th><th>Revisor</th><th>Estado</th><th>Semáforo</th>
-    `;
-
-    if (articles.length === 0) {
-      tableBody.innerHTML = '';
-      emptyMsg.style.display = 'block';
-      return;
-    }
-    emptyMsg.style.display = 'none';
-
-    tableBody.innerHTML = articles.map(a => {
+    tableHeader.innerHTML = `<th>ID</th><th>Título</th><th>Autor</th><th>Revisor</th><th>Estado</th><th>Semáforo</th>`;
+    _fillTableBody(articles, a => {
       const light = StateCalculator.getTrafficLight(a);
       return `<tr>
-        <td><strong>${a.id}</strong></td>
-        <td>${a.title}</td>
-        <td>${a.author}</td>
+        <td><strong>${a.id}</strong></td><td>${a.title}</td><td>${a.author}</td>
         <td>${a.reviewer || '<em style="color:#999">Sin asignar</em>'}</td>
         <td><span class="status-pill status-${a.status}">${StateCalculator.getStatusLabel(a.status)}</span></td>
         <td><span class="traffic-light" title="${light.label}">${light.emoji}</span> ${light.label}</td>
       </tr>`;
-    }).join('');
+    });
   }
 
-  // -------- REVIEWER DASHBOARD --------
   function _renderReviewerDashboard(articles) {
-    const reviewerName = 'Dra. Elena Ríos'; // Simulated logged-in reviewer
+    const reviewerName = 'Dra. Elena Ríos';
     const stats = StateCalculator.getReviewerStats(articles, reviewerName);
     const myArticles = articles.filter(a => a.reviewer === reviewerName);
 
     statsRow.innerHTML = `
-      <div class="stat-card blue">
-        <div class="stat-label">Mis Asignaciones</div>
-        <div class="stat-value">${stats.total}</div>
-      </div>
-      <div class="stat-card yellow">
-        <div class="stat-label">Pendientes</div>
-        <div class="stat-value">${stats.pendingReview}</div>
-        <div class="stat-detail">Artículos por revisar</div>
-      </div>
-      <div class="stat-card green">
-        <div class="stat-label">Completadas</div>
-        <div class="stat-value">${stats.completed}</div>
-      </div>
-      ${stats.overdue > 0 ? `
-      <div class="stat-card red">
-        <div class="stat-label">Atrasados</div>
-        <div class="stat-value">${stats.overdue}</div>
-      </div>` : ''}
+      <div class="stat-card blue"><div class="stat-label">Mis Asignaciones</div><div class="stat-value">${stats.total}</div></div>
+      <div class="stat-card yellow"><div class="stat-label">Pendientes</div><div class="stat-value">${stats.pendingReview}</div></div>
+      <div class="stat-card green"><div class="stat-label">Completadas</div><div class="stat-value">${stats.completed}</div></div>
+      ${stats.overdue > 0 ? `<div class="stat-card red"><div class="stat-label">Atrasados</div><div class="stat-value">${stats.overdue}</div></div>` : ''}
     `;
 
     tableTitle.textContent = `Mis Revisiones — ${reviewerName}`;
     tableHeader.innerHTML = `<th>ID</th><th>Título</th><th>Área</th><th>Estado</th><th>Fecha Límite</th>`;
-
-    if (myArticles.length === 0) {
-      tableBody.innerHTML = '';
-      emptyMsg.style.display = 'block';
-      emptyMsg.textContent = 'No tienes artículos asignados.';
-      return;
-    }
-    emptyMsg.style.display = 'none';
-
-    tableBody.innerHTML = myArticles.map(a => {
+    _fillTableBody(myArticles, a => {
       const light = StateCalculator.getTrafficLight(a);
       return `<tr>
-        <td><strong>${a.id}</strong></td>
-        <td>${a.title}</td>
-        <td>${a.area}</td>
+        <td><strong>${a.id}</strong></td><td>${a.title}</td><td>${a.area}</td>
         <td><span class="status-pill status-${a.status}">${StateCalculator.getStatusLabel(a.status)}</span></td>
         <td>${light.emoji} ${a.dueDate || 'N/A'}</td>
       </tr>`;
-    }).join('');
+    });
   }
 
-  // -------- AUTHOR DASHBOARD --------
   function _renderAuthorDashboard(articles) {
-    const authorName = 'Carlos Méndez'; // Simulated logged-in author
+    const authorName = 'Carlos Méndez';
     const stats = StateCalculator.getAuthorStats(articles, authorName);
     const myArticles = articles.filter(a => a.author === authorName);
 
     statsRow.innerHTML = `
-      <div class="stat-card blue">
-        <div class="stat-label">Mis Artículos</div>
-        <div class="stat-value">${stats.total}</div>
-      </div>
-      <div class="stat-card yellow">
-        <div class="stat-label">En Proceso</div>
-        <div class="stat-value">${stats.inProgress}</div>
-      </div>
-      <div class="stat-card green">
-        <div class="stat-label">Finalizados</div>
-        <div class="stat-value">${stats.completed}</div>
-      </div>
+      <div class="stat-card blue"><div class="stat-label">Mis Artículos</div><div class="stat-value">${stats.total}</div></div>
+      <div class="stat-card yellow"><div class="stat-label">En Proceso</div><div class="stat-value">${stats.inProgress}</div></div>
+      <div class="stat-card green"><div class="stat-label">Finalizados</div><div class="stat-value">${stats.completed}</div></div>
     `;
 
     tableTitle.textContent = `Mis Envíos — ${authorName}`;
     tableHeader.innerHTML = `<th>ID</th><th>Título</th><th>Estado</th><th>Progreso</th>`;
-
-    if (myArticles.length === 0) {
-      tableBody.innerHTML = '';
-      emptyMsg.style.display = 'block';
-      emptyMsg.textContent = 'No has enviado artículos todavía.';
-      return;
-    }
-    emptyMsg.style.display = 'none';
-
-    tableBody.innerHTML = myArticles.map(a => {
+    _fillTableBody(myArticles, a => {
       const pClass = StateCalculator.getProgressClass(a.status);
       const pct = StateCalculator.getProgressPercent(a.status);
       return `<tr>
-        <td><strong>${a.id}</strong></td>
-        <td>${a.title}</td>
+        <td><strong>${a.id}</strong></td><td>${a.title}</td>
         <td><span class="status-pill status-${a.status}">${StateCalculator.getStatusLabel(a.status)}</span></td>
-        <td>
-          <div class="progress-bar-container">
-            <div class="progress-bar-fill ${pClass}"></div>
-          </div>
-          <small style="color:#6b7280">${pct}%</small>
-        </td>
+        <td><div class="progress-bar-container"><div class="progress-bar-fill ${pClass}"></div></div><small style="color:#6b7280">${pct}%</small></td>
       </tr>`;
-    }).join('');
+    });
   }
 
-  // -------- CONNECTIVITY --------
-  function _updateConnectivity() {
-    if (navigator.onLine) {
-      connStatus.textContent = '● En línea';
-      connStatus.className = 'conn-badge online';
+  function _fillTableBody(items, mapFn) {
+    if (items.length === 0) {
+      tableBody.innerHTML = '';
+      emptyMsg.style.display = 'block';
     } else {
-      connStatus.textContent = '● Sin conexión';
-      connStatus.className = 'conn-badge offline';
+      emptyMsg.style.display = 'none';
+      tableBody.innerHTML = items.map(mapFn).join('');
     }
   }
 
@@ -660,7 +540,6 @@ const App = (() => {
 document.addEventListener('DOMContentLoaded', () => {
   App.init();
 
-  // Register Service Worker
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js')
       .then(reg => console.log('[LIBRO] Service Worker registrado:', reg.scope))
