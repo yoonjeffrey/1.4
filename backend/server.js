@@ -52,59 +52,40 @@ app.post('/api/articles/sync', async (req, res) => {
     try {
         await connection.beginTransaction();
 
-        let updatedCount = 0;
-        let insertedCount = 0;
-        let conflictCount = 0;
+        const upsertQuery = `
+      INSERT INTO articles (id, title, author, area, status, reviewer, submittedDate, assignedDate, dueDate, completedDate, updatedAt, deleted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        title = IF(VALUES(updatedAt) > updatedAt, VALUES(title), title),
+        author = IF(VALUES(updatedAt) > updatedAt, VALUES(author), author),
+        area = IF(VALUES(updatedAt) > updatedAt, VALUES(area), area),
+        status = IF(VALUES(updatedAt) > updatedAt, VALUES(status), status),
+        reviewer = IF(VALUES(updatedAt) > updatedAt, VALUES(reviewer), reviewer),
+        submittedDate = IF(VALUES(updatedAt) > updatedAt, VALUES(submittedDate), submittedDate),
+        assignedDate = IF(VALUES(updatedAt) > updatedAt, VALUES(assignedDate), assignedDate),
+        dueDate = IF(VALUES(updatedAt) > updatedAt, VALUES(dueDate), dueDate),
+        completedDate = IF(VALUES(updatedAt) > updatedAt, VALUES(completedDate), completedDate),
+        deleted = IF(VALUES(updatedAt) > updatedAt, VALUES(deleted), deleted),
+        updatedAt = IF(VALUES(updatedAt) > updatedAt, VALUES(updatedAt), updatedAt)
+    `;
 
         for (const localArt of localArticles) {
-            // Check if article exists
-            const [rows] = await connection.query('SELECT updatedAt FROM articles WHERE id = ?', [localArt.id]);
-
-            if (rows.length === 0) {
-                // Insert new
-                await connection.query(
-                    `INSERT INTO articles (id, title, author, area, status, reviewer, submittedDate, assignedDate, dueDate, completedDate, updatedAt)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                    [
-                        localArt.id, localArt.title, localArt.author, localArt.area, localArt.status,
-                        localArt.reviewer || null, localArt.submittedDate || null, localArt.assignedDate || null,
-                        localArt.dueDate || null, localArt.completedDate || null, localArt.updatedAt
-                    ]
-                );
-                insertedCount++;
-            } else {
-                // Existing record
-                const serverUpdatedAt = rows[0].updatedAt;
-
-                if (localArt.updatedAt > serverUpdatedAt) {
-                    // Local is newer -> update server
-                    await connection.query(
-                        `UPDATE articles SET title=?, author=?, area=?, status=?, reviewer=?, submittedDate=?, assignedDate=?, dueDate=?, completedDate=?, updatedAt=?
-                         WHERE id = ?`,
-                        [
-                            localArt.title, localArt.author, localArt.area, localArt.status,
-                            localArt.reviewer || null, localArt.submittedDate || null, localArt.assignedDate || null,
-                            localArt.dueDate || null, localArt.completedDate || null, localArt.updatedAt,
-                            localArt.id
-                        ]
-                    );
-                    updatedCount++;
-                } else if (localArt.updatedAt < serverUpdatedAt) {
-                    // Server is newer -> conflict (we'll let the client fetch the updated version later)
-                    conflictCount++;
-                }
-                // If equal, no action needed
-            }
+            await connection.query(upsertQuery, [
+                localArt.id, localArt.title, localArt.author, localArt.area, localArt.status,
+                localArt.reviewer || null, localArt.submittedDate || null, localArt.assignedDate || null,
+                localArt.dueDate || null, localArt.completedDate || null, localArt.updatedAt,
+                localArt.deleted ? 1 : 0
+            ]);
         }
 
         await connection.commit();
-        res.json({ message: 'Sync successful', stats: { inserted: insertedCount, updated: updatedCount, conflicts_ignored: conflictCount } });
+        res.json({ message: 'Sync successful' });
     } catch (err) {
-        await connection.rollback();
+        if (connection) await connection.rollback();
         console.error('Sync error:', err);
         res.status(500).json({ error: 'Database error during sync' });
     } finally {
-        connection.release();
+        if (connection) connection.release();
     }
 });
 

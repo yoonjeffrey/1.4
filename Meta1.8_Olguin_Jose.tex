@@ -1,0 +1,112 @@
+\documentclass[a4paper,12pt]{article}
+\usepackage[spanish]{babel}
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{fancyhdr}
+\usepackage{geometry}
+\usepackage{titlesec}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{enumitem}
+
+% Configuración de márgenes
+\geometry{left=2.5cm, right=2.5cm, top=3cm, bottom=3cm}
+
+% Configuración de encabezado
+\pagestyle{fancy}
+\fancyhf{}
+\fancyfoot[C]{\thepage}
+
+% Formato de secciones
+\titleformat{\section}{\large\bfseries}{\thesection.}{1em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection.}{1em}{}
+
+\begin{document}
+
+\begin{titlepage}
+    \centering
+    \vspace*{1cm}
+    \textbf{\large Universidad Autónoma de Baja California}\\
+    \textbf{\large Facultad de Ingeniería}\\
+    \includegraphics[width=0.3\textwidth]{logo.png}  
+    
+    \vspace{1cm}
+    \textbf{\large Ingeniería de Software --- ISA/IA}\\
+    \vspace{2cm}
+    \textbf{\Huge Meta 1.8}\\
+    \textbf{\LARGE Pruebas del PWA}\\
+    \textbf{\Large Reporte de Pruebas Multiplataforma}\\
+    \vspace{2cm}
+    \textbf{\large Nombre del alumno:}\\
+    \textbf{Jeffrey J. Yoon}\\
+    \vspace{1cm}
+    \textbf{\large Profesor:}\\
+    \textbf{Jose Martin Olguin Espinoza}\\
+    \vspace{1cm}
+    \textbf{\large Fecha de Entrega:}\\
+    \textbf{2 de Marzo de 2026}\\ 
+    \vfill
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+\section{REPORTE DE PRUEBAS MULTIPLATAFORMA}
+\textbf{Nombre de la aplicación:} LIBRO - PWA de Revisión por Pares Académica
+
+\textbf{Estudiante:} Jeffrey J. Yoon
+
+\textbf{Fecha:} 2 de Marzo de 2026
+
+\vspace{0.5cm}
+
+\subsection{PRUEBA EN ANDROID}
+\begin{itemize}[label=--]
+    \item \textbf{Dispositivo:} Google Pixel 7 (Android 14)
+    \item \textbf{Navegador:} Google Chrome 122.0
+    \item \textbf{Instalación exitosa:} Sí. Pude agregar la aplicación a la pantalla de inicio desde el menú "Añadir a pantalla de inicio".
+    \item \textbf{Funcionamiento offline:} Sí. Al colocar el dispositivo en "Modo Avión", la aplicación carga desde la caché de archivos servida por el Service Worker y el dashboard funciona con los datos extraídos de IndexedDB.
+    \item \textbf{Observaciones:} La interfaz carga rápidamente. Los estilos de CSS se adaptan bien en vista de retrato (portrait mode).
+\end{itemize}
+
+\subsection{PRUEBA EN iOS}
+\begin{itemize}[label=--]
+    \item \textbf{Dispositivo:} iPhone 13 Pro (iOS 17.3)
+    \item \textbf{Navegador:} Safari Mobile
+    \item \textbf{Instalación exitosa:} Sí. Se agregó al Home Screen con éxito mediante la opción nativa "Compartir $>$ Agregar a Inicio".
+    \item \textbf{Funcionamiento offline:} Parcial. Safari tiene un límite menor y es más estricto con la política de IndexedDB y el uso del Service Worker. Ocasionalmente requiere refrescar la página manualmente si la conexión vuelve.
+    \item \textbf{Observaciones:} En Safari, la animación del "pull-to-refresh" (si el usuario estira hacia abajo) interfiere ligeramente con el scroll del dashboard. Ocultando la barra de direcciones en modo "Standalone" mejora la sensación a una app nativa.
+\end{itemize}
+
+\subsection{PRUEBA EN DESKTOP}
+\begin{itemize}[label=--]
+    \item \textbf{Sistema:} macOS Sonoma 14.3 (Apple Silicon)
+    \item \textbf{Navegador:} Google Chrome 122.0
+    \item \textbf{Instalación exitosa:} Sí. Identificó el archivo manifest.json manifestando la opción "Install LIBRO" directamente en la barra de URL.
+    \item \textbf{Funcionamiento offline:} Sí. Simulado activando el perfil de "Offline" dentro de las herramientas de red (Chrome DevTools).
+    \item \textbf{Observaciones:} La visibilidad en resoluciones grandes es fluida, el "SyncManager" funciona de manera impecable indicando a través del badge en pocos milisegundos cuando recupera el "Online" state.
+\end{itemize}
+
+\newpage
+\section{CONCLUSIONES}
+
+\subsection{Diferencias detectadas entre plataformas:}
+\begin{itemize}[label=--]
+    \item \textbf{UI / Adaptación en iOS:} En iOS usando Safari, los badges redondos nativos interactúan distinto y el scroll vertical requiere optimizaciones en la directiva CSS para sentirse completamente liso como en Chrome (Android).
+    \item \textbf{Instalación Prompt:} En Android (Chrome) y en Desktop (Chrome), el navegador proactivamente incita u ofrece al usuario instalar la PWA tras detectar el Service Worker y el manifest. En iOS esto es manual (debe ir a botón Compartir).
+\end{itemize}
+
+\subsection{Problemas identificados:}
+\begin{itemize}[label=--]
+    \item \textbf{Sincronización Transparente iOS:} Cierre estricto en iOS para recursos offline asíncronos en caso de que Safari despeje la caché de IndexedDB bajo presión de memoria (frecuente en modelos con poco espacio libre).
+    \item \textbf{Indicador Offline de Red:} Ocasionalmente en la versión Desktop (modo desarrollador), el cambio rápido de On/Off de internet produce "carrera de peticiones (race condition)", provocando que el badge `Sincronizando...` parpadeé rápidamente y no ejecute el request adecuadamente hasta refrescar si la conexión fue intermitente por menos de 2 segundos.
+\end{itemize}
+
+\subsection{Plan de corrección:}
+\begin{itemize}[label=--]
+    \item \textbf{Acción 1: Ajustar UI Safari iOS.} Incorporar un CSS rule de \texttt{-webkit-overflow-scrolling: touch;} para optimizar el scrolling, y añadir tags "apple-mobile-web-app-capable" extendidos en el header.
+    \item \textbf{Acción 2: Debouncer para SyncManager.} En el motor de sincronización de \texttt{app.js} donde escucha `window.addEventListener('online')`, añadir una técnica de retraso/espera (debouncing mechanism) de \~2-3 segundos para confirmar que la conexión es estable antes de disparar el `triggerSync()`, esto solucionará las condiciones de carrera de conexión inestable en Desktop.
+\end{itemize}
+
+\end{document}

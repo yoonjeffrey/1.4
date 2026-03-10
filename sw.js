@@ -1,66 +1,51 @@
 /* ============================================
-   LIBRO - Service Worker
-   Estrategia: Cache First (App Shell)
+   Service Worker - LIBRO PWA (v4)
+   Estrategia: Stale-while-revalidate
    ============================================ */
 
-const CACHE_NAME = 'libro-v1';
+const CACHE_NAME = 'libro-v8';
 const APP_SHELL = [
     './',
     './index.html',
     './styles.css',
     './app.js',
-    './manifest.json'
+    './manifest.json',
+    './logo.png'
 ];
 
-// Install: Cache App Shell
-self.addEventListener('install', event => {
-    console.log('[SW] Instalando...');
-    event.waitUntil(
-        caches.open(CACHE_NAME)
-            .then(cache => {
-                console.log('[SW] Cacheando App Shell');
-                return cache.addAll(APP_SHELL);
-            })
-            .then(() => self.skipWaiting())
+self.addEventListener('install', e => {
+    e.waitUntil(
+        caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL))
     );
+    self.skipWaiting();
 });
 
-// Activate: Clean old caches
-self.addEventListener('activate', event => {
-    console.log('[SW] Activando...');
-    event.waitUntil(
-        caches.keys().then(keys =>
-            Promise.all(
-                keys.filter(key => key !== CACHE_NAME)
-                    .map(key => caches.delete(key))
-            )
-        ).then(() => self.clients.claim())
+self.addEventListener('activate', e => {
+    e.waitUntil(
+        caches.keys().then(keys => {
+            return Promise.all(
+                keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key))
+            );
+        })
     );
+    self.clients.claim();
 });
 
-// Fetch: Cache First strategy
-self.addEventListener('fetch', event => {
-    event.respondWith(
-        caches.match(event.request)
-            .then(cached => {
-                if (cached) {
-                    return cached;
-                }
-                return fetch(event.request).then(response => {
-                    // Don't cache non-GET or cross-origin
-                    if (event.request.method !== 'GET' || !event.request.url.startsWith(self.location.origin)) {
-                        return response;
-                    }
-                    const clone = response.clone();
-                    caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
-                    return response;
-                });
-            })
-            .catch(() => {
-                // Offline fallback for navigation
-                if (event.request.mode === 'navigate') {
-                    return caches.match('./index.html');
-                }
-            })
+self.addEventListener('fetch', e => {
+    const url = new URL(e.request.url);
+    if (e.request.method !== 'GET' || url.origin !== self.location.origin) {
+        return;
+    }
+
+    e.respondWith(
+        caches.open(CACHE_NAME).then(cache => {
+            return cache.match(e.request).then(response => {
+                const fetchPromise = fetch(e.request).then(networkResponse => {
+                    cache.put(e.request, networkResponse.clone());
+                    return networkResponse;
+                }).catch(() => response);
+                return response || fetchPromise;
+            });
+        })
     );
 });

@@ -78,7 +78,7 @@ const ArticleStorage = (() => {
       const store = await _getStore('readwrite');
       DEMO_DATA.forEach(a => store.put(a));
       return new Promise((resolve) => {
-        store.transaction.oncomplete = () => resolve();
+        showToast('Datos de demostración cargados.', 'success'); resolve();
       });
     } else {
       console.log(`[ArticleStorage] BD lista. ${articles.length} artículos encontrados.`);
@@ -146,7 +146,8 @@ const ArticleStorage = (() => {
       assignedDate: null,
       dueDate: null,
       completedDate: null,
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
+      deleted: 0
     };
 
     const store = await _getStore('readwrite');
@@ -166,7 +167,7 @@ const ArticleStorage = (() => {
     const article = await findById(id);
     if (!article) return { success: false, error: `Artículo ${id} no encontrado.` };
 
-    const allowedFields = ['title', 'author', 'area', 'status', 'reviewer', 'submittedDate', 'assignedDate', 'dueDate', 'completedDate'];
+    const allowedFields = ['title', 'author', 'area', 'status', 'reviewer', 'submittedDate', 'assignedDate', 'dueDate', 'completedDate', 'deleted'];
     Object.keys(changes).forEach(key => {
       if (allowedFields.includes(key)) {
         article[key] = changes[key];
@@ -188,16 +189,8 @@ const ArticleStorage = (() => {
   }
 
   async function remove(id) {
-    const store = await _getStore('readwrite');
-    const request = store.delete(id);
-    return new Promise((resolve, reject) => {
-      request.onsuccess = () => {
-        console.log('[ArticleStorage] Eliminado:', id);
-        // Deletions would need a tombstone table for true sync. For MVP, we skip deletion sync.
-        resolve({ success: true });
-      };
-      request.onerror = () => resolve({ success: false, error: request.error.message });
-    });
+    // Soft delete for synchronization
+    return update(id, { deleted: 1 });
   }
 
   // Used only by SyncManager to update DB directly without modifying updatedAt
@@ -225,36 +218,46 @@ const SyncManager = (() => {
 
     isSyncing = true;
     try {
-      console.log('[SyncManager] Iniciando sincronización...');
+      // Pre-check: test if the backend is reachable before doing heavy work
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 2000);
+      try {
+        await fetch(API_URL, { method: 'HEAD', signal: controller.signal });
+      } catch (e) {
+        clearTimeout(timeout);
+        console.log('[SyncManager] Backend no disponible, datos guardados localmente.');
+        return;
+      }
+      clearTimeout(timeout);
+
+      console.log('[SyncManager] Iniciando sincronizacion...');
       updateSyncStatusUI(true);
 
-      // 1. Push local changes
       const localArticles = await ArticleStorage.findAll();
       const pushRes = await fetch(`${API_URL}/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ articles: localArticles })
       });
-      if (!pushRes.ok) throw new Error('Error al empujar datos al servidor');
+      if (!pushRes.ok) throw new Error('Push fallido');
       const syncResult = await pushRes.json();
       console.log('[SyncManager] Push completado:', syncResult.stats);
 
-      // 2. Pull server updates (to resolve conflicts or fetch new items)
       const pullRes = await fetch(API_URL);
-      if (!pullRes.ok) throw new Error('Error al obtener datos del servidor');
+      if (!pullRes.ok) throw new Error('Pull fallido');
       const serverArticles = await pullRes.json();
 
       for (const sa of serverArticles) {
-        // Enforce the backend's strict truth (if it won conflict resolution) over local
         await ArticleStorage._directSave(sa);
       }
       console.log('[SyncManager] Pull completado. BD Sincronizada.');
+      showToast('Datos sincronizados con el servidor.', 'success');
 
-      // Refresh UI if necessary
       if (window.refreshDashboard) window.refreshDashboard();
 
     } catch (err) {
-      console.error('[SyncManager] Fallo en sincronización:', err);
+      console.warn('[SyncManager] Backend no disponible, datos guardados localmente.');
+      showToast('Error de sincronización: Backend no disponible.', 'error');
     } finally {
       isSyncing = false;
       updateSyncStatusUI(false);
@@ -264,11 +267,34 @@ const SyncManager = (() => {
   // Escuchar eventos de red
   window.addEventListener('online', () => {
     console.log('[Network] Conexión recuperada.');
+    showToast('Conexión a internet recuperada.', 'info');
     sync();
   });
 
   function triggerSync() {
     sync();
+  }
+
+  // --- UI Utils ---
+  function showToast(message, type = 'info') {
+    const container = document.getElementById('toast-container');
+    if (!container) {
+      console.warn('Toast container not found. Message:', message);
+      return;
+    }
+    const toast = document.createElement('div');
+    toast.className = `toast ${type}`;
+    toast.innerHTML = `<div class="toast-message">${message}</div>`;
+    container.appendChild(toast);
+
+    // Fade in
+    setTimeout(() => toast.classList.add('active'), 10);
+
+    // Auto remove
+    setTimeout(() => {
+      toast.classList.remove('active');
+      setTimeout(() => toast.remove(), 300);
+    }, 4000);
   }
 
   function updateSyncStatusUI(syncing) {
@@ -298,15 +324,15 @@ const SyncManager = (() => {
 // ==============================================
 const StateCalculator = (() => {
   const STATUS_ORDER = ['enviado', 'asignado', 'en-revision', 'revisado', 'decision'];
-  const STATUS_LABELS = { 'enviado': 'Enviado', 'asignado': 'Asignado', 'en-revision': 'En Revisión', 'revisado': 'Revisado', 'decision': 'Decisión Final' };
+  const STATUS_LABELS = { 'enviado': 'Enviado', 'asignado': 'Asignado', 'en-revision': 'En Revisión', 'revisado': 'Revisado', 'decision': 'Decisión Final', 'aceptado': 'Aceptado', 'rechazado': 'Rechazado' };
 
   function getEditorStats(articles) {
     const today = new Date().toISOString().split('T')[0];
     const total = articles.length;
     const pending = articles.filter(a => a.status === 'enviado').length;
     const inReview = articles.filter(a => a.status === 'en-revision' || a.status === 'asignado').length;
-    const completed = articles.filter(a => a.status === 'revisado' || a.status === 'decision').length;
-    const overdue = articles.filter(a => a.dueDate && a.dueDate < today && a.status !== 'revisado' && a.status !== 'decision').length;
+    const completed = articles.filter(a => a.status === 'revisado' || a.status === 'decision' || a.status === 'aceptado' || a.status === 'rechazado').length;
+    const overdue = articles.filter(a => a.dueDate && a.dueDate < today && a.status !== 'revisado' && a.status !== 'decision' && a.status !== 'aceptado' && a.status !== 'rechazado').length;
     return { total, pending, inReview, completed, overdue };
   }
 
@@ -314,16 +340,16 @@ const StateCalculator = (() => {
     const myArticles = articles.filter(a => a.reviewer === reviewerName);
     const today = new Date().toISOString().split('T')[0];
     const pendingReview = myArticles.filter(a => a.status === 'asignado' || a.status === 'en-revision').length;
-    const completed = myArticles.filter(a => a.status === 'revisado').length;
-    const overdue = myArticles.filter(a => a.dueDate && a.dueDate < today && a.status !== 'revisado' && a.status !== 'decision').length;
+    const completed = myArticles.filter(a => a.status === 'revisado' || a.status === 'aceptado' || a.status === 'rechazado').length;
+    const overdue = myArticles.filter(a => a.dueDate && a.dueDate < today && a.status !== 'revisado' && a.status !== 'decision' && a.status !== 'aceptado' && a.status !== 'rechazado').length;
     return { total: myArticles.length, pendingReview, completed, overdue };
   }
 
   function getAuthorStats(articles, authorName) {
     const myArticles = articles.filter(a => a.author === authorName);
     const total = myArticles.length;
-    const inProgress = myArticles.filter(a => a.status !== 'revisado' && a.status !== 'decision').length;
-    const completed = myArticles.filter(a => a.status === 'revisado' || a.status === 'decision').length;
+    const inProgress = myArticles.filter(a => a.status !== 'revisado' && a.status !== 'decision' && a.status !== 'aceptado' && a.status !== 'rechazado').length;
+    const completed = myArticles.filter(a => a.status === 'revisado' || a.status === 'decision' || a.status === 'aceptado' || a.status === 'rechazado').length;
     return { total, inProgress, completed };
   }
 
@@ -344,13 +370,13 @@ const StateCalculator = (() => {
 
   function getTrafficLight(article) {
     const today = new Date().toISOString().split('T')[0];
-    if (article.status === 'revisado' || article.status === 'decision') return { emoji: '[OK]', label: 'Completado' };
-    if (!article.dueDate) return { emoji: '[-]', label: 'Sin fecha' };
+    if (article.status === 'revisado' || article.status === 'decision' || article.status === 'aceptado' || article.status === 'rechazado') return { label: 'Completado' };
+    if (!article.dueDate) return { label: 'Sin fecha' };
 
     const daysLeft = Math.ceil((new Date(article.dueDate) - new Date(today)) / (1000 * 60 * 60 * 24));
-    if (daysLeft < 0) return { emoji: '[!]', label: `${Math.abs(daysLeft)}d atrasado` };
-    if (daysLeft <= 5) return { emoji: '[~]', label: `${daysLeft}d restantes` };
-    return { emoji: '[OK]', label: `${daysLeft}d restantes` };
+    if (daysLeft < 0) return { label: `${Math.abs(daysLeft)}d atrasado` };
+    if (daysLeft <= 5) return { label: `${daysLeft}d restantes` };
+    return { label: `${daysLeft}d restantes` };
   }
 
   function getStatusLabel(status) {
@@ -377,6 +403,16 @@ const App = (() => {
   const tableBody = document.getElementById('table-body');
   const emptyMsg = document.getElementById('empty-msg');
 
+  // Modal references
+  const actionModal = document.getElementById('action-modal');
+  const closeModalBtn = document.getElementById('close-modal-btn');
+  const modalTitle = document.getElementById('modal-title');
+  const actionForm = document.getElementById('action-form');
+  const modalBody = document.getElementById('modal-body');
+
+  let currentAction = null;
+  let currentArticleId = null;
+
   async function init() {
     await ArticleStorage.init();
 
@@ -391,6 +427,10 @@ const App = (() => {
       if (currentRole) await _renderDashboard();
     };
 
+    window.openCreateModal = _showCreateModal;
+    window.openAssignModal = _showAssignModal;
+    window.openReviewModal = _showReviewModal;
+
     const savedRole = localStorage.getItem('libro_role');
     if (savedRole) {
       _selectRole(savedRole);
@@ -403,6 +443,12 @@ const App = (() => {
     });
     changeRoleBtn.addEventListener('click', _goToRoleScreen);
     window.addEventListener('offline', () => SyncManager.updateSyncStatusUI(false));
+
+    closeModalBtn.addEventListener('click', _closeModal);
+    window.addEventListener('click', (e) => {
+      if (e.target === actionModal) _closeModal();
+    });
+    actionForm.addEventListener('submit', _handleFormSubmit);
   }
 
   function _selectRole(role) {
@@ -439,6 +485,106 @@ const App = (() => {
     }
   }
 
+  function _openModal(title, html, action, articleId = null) {
+    modalTitle.textContent = title;
+    modalBody.innerHTML = html;
+    currentAction = action;
+    currentArticleId = articleId;
+    actionModal.classList.add('active');
+  }
+
+  function _closeModal() {
+    actionModal.classList.remove('active');
+    actionForm.reset();
+    currentAction = null;
+    currentArticleId = null;
+  }
+
+  async function _handleFormSubmit(e) {
+    e.preventDefault();
+    const formData = new FormData(actionForm);
+    const data = Object.fromEntries(formData.entries());
+
+    let result;
+    if (currentAction === 'create') {
+      result = await ArticleStorage.save({
+        title: data.title,
+        author: 'Carlos Méndez', // Hardcoded as the current logged-in author
+        area: data.area
+      });
+    } else if (currentAction === 'assign') {
+      result = await ArticleStorage.update(currentArticleId, {
+        reviewer: data.reviewer,
+        dueDate: data.dueDate,
+        status: 'asignado',
+        assignedDate: new Date().toISOString().split('T')[0]
+      });
+    } else if (currentAction === 'review') {
+      result = await ArticleStorage.update(currentArticleId, {
+        status: data.status,
+        completedDate: data.status === 'revisado' ? new Date().toISOString().split('T')[0] : null
+      });
+    }
+
+    if (result && result.success) {
+      let successMessage = 'Operación completada con éxito.';
+      if (currentAction === 'create') successMessage = '¡Artículo creado con éxito!';
+      else if (currentAction === 'assign') successMessage = 'Artículo asignado con éxito.';
+      else if (currentAction === 'review') successMessage = 'Revisión de artículo actualizada.';
+      showToast(successMessage, 'success');
+      _closeModal();
+      await _renderDashboard();
+    } else {
+      showToast('Error: ' + (result?.error || 'Error al guardar'), 'error');
+    }
+  }
+
+  function _showCreateModal() {
+    const html = `
+      <div class="form-group">
+        <label>Título del Artículo</label>
+        <input type="text" name="title" class="form-control" required minlength="3">
+      </div>
+      <div class="form-group">
+        <label>Área Temática</label>
+        <input type="text" name="area" class="form-control" required>
+      </div>
+    `;
+    _openModal('Nuevo Artículo', html, 'create');
+  }
+
+  function _showAssignModal(id) {
+    const html = `
+      <div class="form-group">
+        <label>Asignar a Revisor</label>
+        <select name="reviewer" class="form-control" required>
+          <option value="">Seleccione...</option>
+          <option value="Dra. Elena Ríos">Dra. Elena Ríos</option>
+          <option value="Dr. Marco Fuentes">Dr. Marco Fuentes</option>
+          <option value="Dr. Javier Herrera">Dr. Javier Herrera</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Fecha Límite</label>
+        <input type="date" name="dueDate" class="form-control" required>
+      </div>
+    `;
+    _openModal(`Asignar Revisor para ${id}`, html, 'assign', id);
+  }
+
+  function _showReviewModal(id) {
+    const html = `
+      <div class="form-group">
+        <label>Veredicto / Estado de Revisión</label>
+        <select name="status" class="form-control" required>
+          <option value="en-revision">En Revisión (Progreso)</option>
+          <option value="revisado">Revisado (Aprobado)</option>
+        </select>
+      </div>
+    `;
+    _openModal(`Evaluar Artículo ${id}`, html, 'review', id);
+  }
+
   function _renderEditorDashboard(articles) {
     const stats = StateCalculator.getEditorStats(articles);
     statsRow.innerHTML = `
@@ -463,14 +609,15 @@ const App = (() => {
     `;
 
     tableTitle.textContent = 'Panel de Control - Todos los Artículos';
-    tableHeader.innerHTML = `<th>ID</th><th>Título</th><th>Autor</th><th>Revisor</th><th>Estado</th><th>Semáforo</th>`;
+    tableHeader.innerHTML = `<th>ID</th><th>Título</th><th>Autor</th><th>Revisor</th><th>Estado</th><th>Semáforo</th><th>Acción</th>`;
     _fillTableBody(articles, a => {
       const light = StateCalculator.getTrafficLight(a);
       return `<tr>
         <td><strong>${a.id}</strong></td><td>${a.title}</td><td>${a.author}</td>
         <td>${a.reviewer || '<em style="color:#999">Sin asignar</em>'}</td>
         <td><span class="status-pill status-${a.status}">${StateCalculator.getStatusLabel(a.status)}</span></td>
-        <td><span class="traffic-light" title="${light.label}">${light.emoji}</span> ${light.label}</td>
+        <td>${light.label}</td>
+        <td>${a.status === 'enviado' ? `<button class="btn-action" onclick="window.openAssignModal('${a.id}')">Asignar</button>` : ''}</td>
       </tr>`;
     });
   }
@@ -488,13 +635,14 @@ const App = (() => {
     `;
 
     tableTitle.textContent = `Mis Revisiones — ${reviewerName}`;
-    tableHeader.innerHTML = `<th>ID</th><th>Título</th><th>Área</th><th>Estado</th><th>Fecha Límite</th>`;
+    tableHeader.innerHTML = `<th>ID</th><th>Título</th><th>Área</th><th>Estado</th><th>Fecha Límite</th><th>Acción</th>`;
     _fillTableBody(myArticles, a => {
       const light = StateCalculator.getTrafficLight(a);
       return `<tr>
         <td><strong>${a.id}</strong></td><td>${a.title}</td><td>${a.area}</td>
         <td><span class="status-pill status-${a.status}">${StateCalculator.getStatusLabel(a.status)}</span></td>
-        <td>${light.emoji} ${a.dueDate || 'N/A'}</td>
+        <td>${a.dueDate || 'N/A'}</td>
+        <td>${(a.status === 'asignado' || a.status === 'en-revision') ? `<button class="btn-action" onclick="window.openReviewModal('${a.id}')">Evaluar</button>` : ''}</td>
       </tr>`;
     });
   }
@@ -510,7 +658,7 @@ const App = (() => {
       <div class="stat-card green"><div class="stat-label">Finalizados</div><div class="stat-value">${stats.completed}</div></div>
     `;
 
-    tableTitle.textContent = `Mis Envíos — ${authorName}`;
+    tableTitle.innerHTML = `Mis Envíos — ${authorName} <button class="btn-primary" style="float: right; padding: 6px 14px; font-size: 0.8rem;" onclick="window.openCreateModal()">+ Nuevo Artículo</button>`;
     tableHeader.innerHTML = `<th>ID</th><th>Título</th><th>Estado</th><th>Progreso</th>`;
     _fillTableBody(myArticles, a => {
       const pClass = StateCalculator.getProgressClass(a.status);

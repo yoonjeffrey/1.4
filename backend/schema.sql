@@ -13,5 +13,6 @@ CREATE TABLE IF NOT EXISTS articles (
     assignedDate DATE,
     dueDate DATE,
     completedDate DATE,
-    updatedAt BIGINT NOT NULL
+    updatedAt BIGINT NOT NULL,
+    deleted TINYINT(1) DEFAULT 0
 );
